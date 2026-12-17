@@ -1,0 +1,9 @@
+{
+  "id": "vault-stickies-bridge",
+  "name": "Vault Stickies Bridge",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Open the Vault Stickies app from Obsidian and mark the folder it manages.",
+  "author": "Vault Stickies",
+  "isDesktopOnly": false
+}

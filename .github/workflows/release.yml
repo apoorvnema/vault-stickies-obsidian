@@ -1,0 +1,29 @@
+name: Release
+
+# Bump "version" in manifest.json (and add it to versions.json), then push a
+# tag with the same number, without a leading "v":
+#   git tag 1.0.1 && git push origin 1.0.1
+on:
+  push:
+    tags: ["*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches manifest.json
+        run: |
+          v=$(node -p "require('./manifest.json').version")
+          [ "$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME != manifest version $v"; exit 1; }
+          node --check main.js
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Install with BRAT (repo: apoorvnema/vault-stickies-obsidian), or copy main.js, manifest.json and styles.css into <vault>/.obsidian/plugins/vault-stickies-bridge/."

@@ -47,6 +47,15 @@ the Stickies folder:
 
 Remotely Save skips dot-files, so each device keeps its own copy of this file.
 
+**Without bringing Obsidian to the front:**
+- **Windows:** when Obsidian is already running, the app doesn't open a link. It writes
+  `.stickies-sync-request.json` (`{"requested": <ms>}`) instead, and the plugin notices
+  it within 3 seconds and syncs. When Obsidian isn't running, the app opens the link with
+  `&back=1`, and the plugin minimizes Obsidian once the sync ends.
+- **Android:** Obsidian can't run while it's in the background, so the app opens the
+  link with `&back=1`. When the sync ends, the plugin opens `vaultstickies://board` to
+  bring you back.
+
 ## Permissions
 
 The plugin doesn't use Node's `fs` or `child_process`. It opens the apps with

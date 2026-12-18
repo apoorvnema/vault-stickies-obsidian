@@ -2,13 +2,19 @@
 // - Ribbon button, commands and menu items open the app through
 //   vaultstickies:// links (Windows app and Android app register them).
 // - The folder the app manages gets a "Stickies" badge.
-// - Sync: obsidian://vault-stickies?run=sync runs a Remotely Save sync,
+// - Sync: obsidian://vault-stickies?run=sync (or a newer .stickies-sync-request.json
+//   while Obsidian is open) runs a Remotely Save sync; with &back=1 the app
+//   is brought back (phone) or Obsidian is minimized (desktop) when it ends.
+//   The result is
 //   and every sync's result is written to `.stickies-sync.json` in that folder
 //   so the apps can show "Synced 2 min ago". Dot-files stay on this device.
 const { Plugin, Notice, Platform, PluginSettingTab, Setting, TFile, TFolder } = require("obsidian");
 
 const MARKER = ".stickies.json";
 const STATUS = ".stickies-sync.json";
+// The Windows app writes this when Obsidian is already running, so a sync can
+// start without bringing Obsidian to the front.
+const REQUEST = ".stickies-sync-request.json";
 const SYNC_PLUGIN = "remotely-save";
 const DEFAULTS = { folder: "", autoDetect: true };
 
@@ -41,7 +47,7 @@ module.exports = class StickiesBridge extends Plugin {
 
     // obsidian://vault-stickies?vault=<name>&run=sync (sent by the apps' Sync button)
     this.registerObsidianProtocolHandler("vault-stickies", (params) => {
-      if (params.run === "sync") this.app.workspace.onLayoutReady(() => this.syncNow());
+      if (params.run === "sync") this.app.workspace.onLayoutReady(() => this.syncNow({ back: params.back === "1" }));
     });
 
     this.registerEvent(
@@ -61,6 +67,9 @@ module.exports = class StickiesBridge extends Plugin {
       await this.detect(false);
       this.watchSync();
     });
+    this.loadedAt = Date.now();
+    this.handledRequest = 0;
+    this.registerInterval(window.setInterval(() => this.checkRequest(), 3000));
   }
 
   // ------------------------------------------------------------ folder
@@ -156,6 +165,7 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
         if (state === "syncing" && !self.status.syncing) self.record({ syncing: true });
         else if (state === "not_syncing" && (ok || failed)) {
           self.record(ok ? { syncing: false, lastOk: ok } : { syncing: false, lastError: failed });
+          self.afterSync();
         }
       } catch (_) {}
       return original.apply(this, arguments);
@@ -166,7 +176,38 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
     this.register(this.unwatch);
   }
 
-  async syncNow() {
+  /** A sync asked for through the request file (desktop app, Obsidian already open). */
+  async checkRequest() {
+    const folder = this.settings.folder;
+    if (!folder) return;
+    const path = folder === "/" ? REQUEST : `${folder}/${REQUEST}`;
+    try {
+      const st = await this.app.vault.adapter.stat(path);
+      if (!st || st.mtime <= this.handledRequest) return;
+      this.handledRequest = st.mtime;
+      const req = JSON.parse(await this.app.vault.adapter.read(path));
+      // Ignore requests from before Obsidian started, except very recent ones.
+      if (!req.requested || req.requested < this.loadedAt - 60000) return;
+      this.syncNow({ back: false });
+    } catch (_) {}
+  }
+
+  /** After a sync the app asked for with back=1: return the user to it. */
+  afterSync() {
+    const back = this.backAfterSync;
+    this.backAfterSync = false;
+    if (!back) return;
+    if (Platform.isMobile) {
+      window.open("vaultstickies://board");
+      return;
+    }
+    try {
+      require("electron").remote.getCurrentWindow().minimize();
+    } catch (_) {}
+  }
+
+  async syncNow(opts = {}) {
+    this.backAfterSync = !!opts.back;
     if (!this.syncPlugin()) {
       new Notice("Install and set up the Remotely Save plugin to sync from Vault Stickies.");
       return;

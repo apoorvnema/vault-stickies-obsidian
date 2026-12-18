@@ -5,11 +5,12 @@ Connects Obsidian with the Vault Stickies app.
 | | Desktop Obsidian | Mobile Obsidian |
 |---|---|---|
 | "Stickies" badge on the managed folder | ✓ | ✓ |
-| Ribbon button / commands: board, new sticky, show stickies | starts `vault-stickies.exe` | opens `vaultstickies://` links (Android app) |
+| Ribbon button / commands: board, new sticky, show stickies | opens `vaultstickies://` links (Windows app) | opens `vaultstickies://` links (Android app) |
 | "Open as sticky" on notes in that folder (right-click, tab menu, command) | ✓ | ✓ (Android app) |
+| Sync button and "last synced" in the apps (needs Remotely Save) | ✓ | ✓ |
 
 The plugin finds the folder through the `.stickies.json` file the app writes into
-the folder it manages. That file also says where the app is installed. If the file hasn't synced to a phone, the plugin uses the last folder it found. You can also turn detection off and type the folder name in the plugin's settings.
+the folder it manages. If the file hasn't synced to a phone, the plugin uses the last folder it found. You can also turn detection off and type the folder name in the plugin's settings.
 
 One plugin works on both desktop and mobile Obsidian.
 
@@ -32,6 +33,33 @@ into `<vault>/.obsidian/plugins/vault-stickies-bridge/`, then enable it.
 
 Bump `version` in `manifest.json` and add it to `versions.json`. Then push a tag
 with the same number, without a `v` (for example `git tag 1.0.1 && git push origin 1.0.1`).
+
+## Sync and "last synced"
+
+The apps' **Sync** button opens `obsidian://vault-stickies?vault=<vault>&run=sync`.
+The plugin then runs Remotely Save's sync command. After every Remotely Save run
+(manual, scheduled or on save), it writes the result to `.stickies-sync.json` in
+the Stickies folder:
+
+```json
+{ "vault": "Vault", "device": "desktop", "syncing": false, "last_ok": 1766050000000, "last_error": null, "updated": 1766050000000 }
+```
+
+Remotely Save skips dot-files, so each device keeps its own copy of this file.
+
+## Permissions
+
+The plugin doesn't use Node's `fs` or `child_process`. It opens the apps with
+`vaultstickies://` links, reads and writes only `.stickies.json` and
+`.stickies-sync.json` through the vault adapter, and lists folders, not notes,
+to find the Stickies folder.
+
+## Build
+
+```
+npm ci
+npm run build   # writes main.js from src/main.js
+```
 
 ## App launch arguments
 

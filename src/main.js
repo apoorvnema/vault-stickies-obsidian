@@ -1,18 +1,22 @@
-// Vault Stickies Bridge: connects Obsidian to the Vault Stickies app.
-// - Desktop: ribbon button, commands and menu items launch the app
-//   (vault-stickies.exe --board | --new | --show-stickies | --open <note>).
-// - Mobile: the same actions open vaultstickies:// links for the Android app.
-// - Everywhere: the folder the app manages gets a "Stickies" badge.
-// The app leaves a `.stickies.json` marker in its notes folder; that is how
-// the folder and the app's location are found.
+// Vault Stickies Bridge: connects Obsidian to the Vault Stickies apps.
+// - Ribbon button, commands and menu items open the app through
+//   vaultstickies:// links (Windows app and Android app register them).
+// - The folder the app manages gets a "Stickies" badge.
+// - Sync: obsidian://vault-stickies?run=sync runs a Remotely Save sync,
+//   and every sync's result is written to `.stickies-sync.json` in that folder
+//   so the apps can show "Synced 2 min ago". Dot-files stay on this device.
 const { Plugin, Notice, Platform, PluginSettingTab, Setting, TFile, TFolder } = require("obsidian");
 
 const MARKER = ".stickies.json";
-const DEFAULTS = { folder: "", exe: "", autoDetect: true };
+const STATUS = ".stickies-sync.json";
+const SYNC_PLUGIN = "remotely-save";
+const DEFAULTS = { folder: "", autoDetect: true };
 
 module.exports = class StickiesBridge extends Plugin {
   async onload() {
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
+    delete this.settings.exe; // older versions launched the exe directly
+    this.status = { syncing: false, lastOk: null, lastError: null };
     this.styleEl = document.createElement("style");
     this.styleEl.id = "vault-stickies-bridge-badge";
     document.head.appendChild(this.styleEl);
@@ -35,6 +39,11 @@ module.exports = class StickiesBridge extends Plugin {
     });
     this.addCommand({ id: "rescan", name: "Find the Stickies folder again", callback: () => this.detect(true) });
 
+    // obsidian://vault-stickies?vault=<name>&run=sync (sent by the apps' Sync button)
+    this.registerObsidianProtocolHandler("vault-stickies", (params) => {
+      if (params.run === "sync") this.app.workspace.onLayoutReady(() => this.syncNow());
+    });
+
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         if (this.isManaged(file)) {
@@ -48,12 +57,26 @@ module.exports = class StickiesBridge extends Plugin {
 
     this.addSettingTab(new BridgeSettings(this.app, this));
     this.paint();
-    this.app.workspace.onLayoutReady(() => this.detect(false));
+    this.app.workspace.onLayoutReady(async () => {
+      await this.detect(false);
+      this.watchSync();
+    });
   }
 
   // ------------------------------------------------------------ folder
 
-  /** Looks for the app's marker file in every vault folder. */
+  /** Folders of the vault, walked from the root (only folders, never notes). */
+  folders() {
+    const out = [];
+    const walk = (f) => {
+      out.push(f);
+      for (const c of f.children) if (c instanceof TFolder) walk(c);
+    };
+    walk(this.app.vault.getRoot());
+    return out;
+  }
+
+  /** Looks for the app's marker file in the vault's folders. */
   async detect(verbose) {
     if (!this.settings.autoDetect) {
       this.paint();
@@ -61,25 +84,19 @@ module.exports = class StickiesBridge extends Plugin {
       return;
     }
     const adapter = this.app.vault.adapter;
-    const folders = this.app.vault.getAllLoadedFiles().filter((f) => f instanceof TFolder);
     let found = null;
-    let marker = null;
-    for (const f of folders) {
+    for (const f of this.folders()) {
       const p = f.isRoot() ? MARKER : `${f.path}/${MARKER}`;
       try {
         if (await adapter.exists(p)) {
           found = f.isRoot() ? "/" : f.path;
-          try {
-            marker = JSON.parse(await adapter.read(p));
-          } catch (_) {}
           break;
         }
       } catch (_) {}
     }
-    // On a phone the marker may not have synced: keep the last known folder.
+    // On a phone the marker may not be there: keep the last known folder.
     if (found) {
       this.settings.folder = found;
-      if (marker && marker.exe) this.settings.exe = marker.exe;
       await this.saveData(this.settings);
     }
     this.paint();
@@ -115,41 +132,72 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
     return file instanceof TFile && file.extension === "md" && this.isManagedFolder(file.parent);
   }
 
-  // ------------------------------------------------------------ launching
+  // ------------------------------------------------------------ sync
 
-  launch(kind, file) {
-    if (Platform.isMobile) return this.launchMobile(kind, file);
-    const exe = this.settings.exe;
-    let fs;
-    let cp;
-    try {
-      fs = require("fs");
-      cp = require("child_process");
-    } catch (_) {
-      new Notice("Launching apps isn't available here.");
-      return;
-    }
-    if (!exe || !fs.existsSync(exe)) {
-      new Notice("Vault Stickies wasn't found. Install it from github.com/apoorvnema/vault-stickies/releases and start it once (it tells Obsidian where it is), or set its path in this plugin's settings.", 8000);
-      return;
-    }
-    const args = {
-      board: ["--board"],
-      new: ["--new"],
-      show: ["--show-stickies"],
-      open: ["--open", file ? file.name : ""],
-    }[kind];
-    try {
-      const child = cp.spawn(exe, args, { detached: true, stdio: "ignore", windowsHide: false });
-      child.on("error", (e) => new Notice(`Couldn't start Vault Stickies: ${e.message}`));
-      child.unref();
-    } catch (e) {
-      new Notice(`Couldn't start Vault Stickies: ${e.message}`);
-    }
+  syncPlugin() {
+    const p = this.app.plugins && this.app.plugins.plugins;
+    return p ? p[SYNC_PLUGIN] : null;
   }
 
-  // The Android app handles vaultstickies://board, /new, /show and /open?note=<file name>.
-  launchMobile(kind, file) {
+  /** Records the result of every Remotely Save run, however it was started. */
+  watchSync() {
+    const rs = this.syncPlugin();
+    if (!rs || typeof rs.updateLastSyncMsg !== "function") {
+      // Remotely Save may load after this plugin; try again shortly.
+      if (!this.syncRetry) this.syncRetry = window.setTimeout(() => this.watchSync(), 5000);
+      return;
+    }
+    if (this.unwatch) return;
+    const original = rs.updateLastSyncMsg;
+    const self = this;
+    // updateLastSyncMsg(trigger, status, lastSuccessMillis, lastFailedMillis)
+    rs.updateLastSyncMsg = function (trigger, state, ok, failed) {
+      try {
+        if (state === "syncing" && !self.status.syncing) self.record({ syncing: true });
+        else if (state === "not_syncing" && (ok || failed)) {
+          self.record(ok ? { syncing: false, lastOk: ok } : { syncing: false, lastError: failed });
+        }
+      } catch (_) {}
+      return original.apply(this, arguments);
+    };
+    this.unwatch = () => {
+      if (rs.updateLastSyncMsg !== original) rs.updateLastSyncMsg = original;
+    };
+    this.register(this.unwatch);
+  }
+
+  async syncNow() {
+    if (!this.syncPlugin()) {
+      new Notice("Install and set up the Remotely Save plugin to sync from Vault Stickies.");
+      return;
+    }
+    this.watchSync();
+    const ok = this.app.commands.executeCommandById(`${SYNC_PLUGIN}:start-sync`);
+    if (!ok) new Notice("Couldn't start Remotely Save.");
+  }
+
+  async record(change) {
+    Object.assign(this.status, change);
+    const folder = this.settings.folder;
+    if (!folder) return;
+    const path = folder === "/" ? STATUS : `${folder}/${STATUS}`;
+    const data = {
+      vault: this.app.vault.getName(),
+      device: Platform.isMobile ? "phone" : "desktop",
+      syncing: this.status.syncing,
+      last_ok: this.status.lastOk,
+      last_error: this.status.lastError,
+      updated: Date.now(),
+    };
+    try {
+      await this.app.vault.adapter.write(path, JSON.stringify(data, null, 2));
+    } catch (_) {}
+  }
+
+  // ------------------------------------------------------------ launching
+
+  // Both apps handle vaultstickies://board, /new, /show and /open?note=<file name>.
+  launch(kind, file) {
     const q = kind === "open" && file ? `?note=${encodeURIComponent(file.name)}` : "";
     window.open(`vaultstickies://${kind}${q}`);
   }
@@ -193,16 +241,14 @@ class BridgeSettings extends PluginSettingTab {
           })
       );
 
-    if (!Platform.isMobile) {
-      new Setting(containerEl)
-        .setName("App location")
-        .setDesc("Path to vault-stickies.exe. Filled in automatically once the app has run.")
-        .addText((t) =>
-          t.setValue(p.settings.exe).onChange(async (v) => {
-            p.settings.exe = v.trim();
-            await p.saveData(p.settings);
-          })
-        );
-    }
+    const rs = p.syncPlugin();
+    new Setting(containerEl)
+      .setName("Sync from the apps")
+      .setDesc(
+        rs
+          ? "The Sync button in Vault Stickies runs Remotely Save here, and the apps show when the last sync finished."
+          : "Install the Remotely Save plugin to use the Sync button in Vault Stickies."
+      )
+      .addButton((b) => b.setButtonText("Sync now").setDisabled(!rs).onClick(() => p.syncNow()));
   }
 }

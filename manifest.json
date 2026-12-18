@@ -1,9 +1,10 @@
 {
   "id": "vault-stickies-bridge",
   "name": "Vault Stickies Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.4.0",
-  "description": "Open the Vault Stickies app from Obsidian and mark the folder it manages.",
-  "author": "Vault Stickies",
-  "isDesktopOnly": false
+  "description": "Opens the Vault Stickies app, marks the folder it manages, and lets the app start a sync and show when it last synced.",
+  "author": "apoorvnema",
+  "isDesktopOnly": false,
+  "authorUrl": "https://github.com/apoorvnema"
 }

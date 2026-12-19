@@ -61,6 +61,12 @@ make needless conflict copies:
   plugin waits while that flag is up.
 - While Obsidian syncs, `.stickies-sync.json` says `"syncing": true`, and the app waits.
 - If both start at once, the app gives way.
+- **On the desktop the app goes first.** Before Obsidian syncs, the plugin writes
+  `.stickies-app-sync-request.json` (`{"requested": <ms>}`); the app syncs at once and
+  Obsidian waits for it (5 s for the app to start, then up to 90 s). Remotely Sync keeps
+  the newest copy of a note edited on two devices, while the app merges the edits, so
+  this way Remotely Sync only meets notes the app has already merged. The phone app
+  can't be woken in the background, so on phones Obsidian doesn't wait for this.
 - A flag not refreshed for 3 minutes is ignored, and neither side waits more than
   90 seconds, so a crash can't block sync.
 
@@ -80,7 +86,7 @@ when it last synced.
 
 The plugin doesn't use Node's `fs` or `child_process`. It opens the apps with
 `vaultstickies://` links, reads and writes only `.stickies.json`, `.stickies-sync.json`
-and `.stickies-app-sync.json` (read only) through the vault adapter, and lists folders, not notes,
+`.stickies-app-sync.json` (read only) and `.stickies-app-sync-request.json` through the vault adapter, and lists folders, not notes,
 to find the Stickies folder.
 
 ## Build

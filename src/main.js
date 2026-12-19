@@ -11,6 +11,9 @@
 //   `.stickies-app-sync.json` while it syncs. Obsidian's sync then waits for it,
 //   and the app waits while `.stickies-sync.json` says Obsidian is syncing, so
 //   the two never sync at once and make needless conflict copies.
+//   On the desktop the app also goes first: Remotely Sync keeps the newest copy
+//   of a note edited in two places, while the app merges the edits, so Obsidian
+//   should only meet notes the app has already merged.
 //   Dot-files stay on this device.
 const { Plugin, Notice, Platform, PluginSettingTab, Setting, TFile, TFolder } = require("obsidian");
 
@@ -20,6 +23,10 @@ const STATUS = ".stickies-sync.json";
 // start without bringing Obsidian to the front.
 const REQUEST = ".stickies-sync-request.json";
 const APP_FLAG = ".stickies-app-sync.json";
+// Asks the desktop app to sync before Obsidian does (see appFirst).
+const APP_REQUEST = ".stickies-app-sync-request.json";
+// How long the app has to start that sync before Obsidian goes on without it.
+const APP_START_MS = 5000;
 // Remotely Sync first; Remotely Save still works.
 const SYNC_PLUGINS = [
   { id: "remotely-secure", name: "Remotely Sync" },
@@ -194,6 +201,37 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
   }
 
   /**
+   * Desktop: asks the app (when it syncs this folder itself) to sync now and
+   * waits for it to finish, so edits made elsewhere are merged by the app
+   * before Remotely Sync, which keeps only the newest copy, looks at them.
+   * The phone app can't be woken like this, so on mobile this does nothing.
+   */
+  async appFirst() {
+    if (Platform.isMobile) return;
+    if (!(await this.appSync())) return;
+    const path = this.flagPath(APP_REQUEST);
+    const asked = Date.now();
+    try {
+      await this.app.vault.adapter.write(path, JSON.stringify({ requested: asked }));
+    } catch (_) {
+      return;
+    }
+    const sleep = (ms) => new Promise((r) => window.setTimeout(r, ms));
+    let started = false;
+    for (;;) {
+      const f = await this.appSync();
+      if (!f) return;
+      if ((f.updated || 0) >= asked) {
+        if (!f.syncing) return; // done
+        started = true;
+      }
+      // Not running (or sync is off there): don't hold Obsidian up.
+      if (Date.now() - asked > (started ? MAX_WAIT_MS : APP_START_MS)) return;
+      await sleep(250);
+    }
+  }
+
+  /**
    * Waits while the app syncs this folder, then raises our flag. If both
    * raised theirs at once, the app gives way; we look again to be sure.
    */
@@ -254,6 +292,7 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
         if (self.waiting) return;
         self.waiting = true;
         try {
+          await self.appFirst();
           await self.takeTurn();
         } finally {
           self.waiting = false;

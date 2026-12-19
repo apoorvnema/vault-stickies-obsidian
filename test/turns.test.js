@@ -6,7 +6,8 @@ const Module = require("node:module");
 
 class Plugin {}
 class PluginSettingTab {}
-const fake = { Plugin, PluginSettingTab, Notice: class {}, Platform: { isMobile: false }, Setting: class {}, TFile: class {}, TFolder: class {} };
+const platform = { isMobile: true }; // most tests: no "app goes first"
+const fake = { Plugin, PluginSettingTab, Notice: class {}, Platform: platform, Setting: class {}, TFile: class {}, TFolder: class {} };
 const load = Module._load;
 Module._load = function (req, ...rest) {
   return req === "obsidian" ? fake : load.call(this, req, ...rest);
@@ -91,4 +92,34 @@ test("Remotely Save is still supported", async () => {
   assert.strictEqual(b.syncTarget().name, "Remotely Save");
   await rs.syncRun("manual");
   assert.ok(b.status.lastOk > 0);
+});
+
+test("desktop: the app syncs first, then Obsidian", async () => {
+  platform.isMobile = false;
+  try {
+    const { rs, log, app, files } = setup();
+    app(false, Date.now() - 60000);
+    // A fake desktop app: answers the request by syncing for 300 ms.
+    const order = [];
+    const timer = setInterval(() => {
+      if (files.has("Sticky/.stickies-app-sync-request.json")) {
+        files.delete("Sticky/.stickies-app-sync-request.json");
+        order.push("app");
+        app(true);
+        setTimeout(() => app(false), 300);
+      }
+    }, 20);
+    await rs.syncRun("auto");
+    clearInterval(timer);
+    order.push(...log.map(() => "obsidian"));
+    assert.deepStrictEqual(order, ["app", "obsidian"]);
+
+    // App not running: Obsidian goes on after a few seconds.
+    const t0 = Date.now();
+    await rs.syncRun("auto");
+    assert.ok(Date.now() - t0 >= 4900 && Date.now() - t0 < 8000);
+    assert.strictEqual(log.length, 2);
+  } finally {
+    platform.isMobile = true;
+  }
 });

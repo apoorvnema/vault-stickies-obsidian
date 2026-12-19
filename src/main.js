@@ -3,11 +3,18 @@
 //   vaultstickies:// links (Windows app and Android app register them).
 // - The folder the app manages gets a "Stickies" badge.
 // - Sync: obsidian://vault-stickies?run=sync (or a newer .stickies-sync-request.json
-//   while Obsidian is open) runs a Remotely Save sync; with &back=1 the app
-//   is brought back (phone) or Obsidian is minimized (desktop) when it ends.
-//   The result is
-//   and every sync's result is written to `.stickies-sync.json` in that folder
-//   so the apps can show "Synced 2 min ago". Dot-files stay on this device.
+//   while Obsidian is open) runs a Remotely Sync (or Remotely Save) sync; with
+//   &back=1 the app is brought back (phone) or Obsidian is minimized (desktop)
+//   when it ends. Every sync's result is written to `.stickies-sync.json` in
+//   that folder so the apps can show "Synced 2 min ago".
+// - Taking turns: when the app syncs the folder itself, it writes
+//   `.stickies-app-sync.json` while it syncs. Obsidian's sync then waits for it,
+//   and the app waits while `.stickies-sync.json` says Obsidian is syncing, so
+//   the two never sync at once and make needless conflict copies.
+//   On the desktop the app also goes first: Remotely Sync keeps the newest copy
+//   of a note edited in two places, while the app merges the edits, so Obsidian
+//   should only meet notes the app has already merged.
+//   Dot-files stay on this device.
 const { Plugin, Notice, Platform, PluginSettingTab, Setting, TFile, TFolder } = require("obsidian");
 
 const MARKER = ".stickies.json";
@@ -15,7 +22,19 @@ const STATUS = ".stickies-sync.json";
 // The Windows app writes this when Obsidian is already running, so a sync can
 // start without bringing Obsidian to the front.
 const REQUEST = ".stickies-sync-request.json";
-const SYNC_PLUGIN = "remotely-save";
+const APP_FLAG = ".stickies-app-sync.json";
+// Asks the desktop app to sync before Obsidian does (see appFirst).
+const APP_REQUEST = ".stickies-app-sync-request.json";
+// How long the app has to start that sync before Obsidian goes on without it.
+const APP_START_MS = 5000;
+// Remotely Sync first; Remotely Save still works.
+const SYNC_PLUGINS = [
+  { id: "remotely-secure", name: "Remotely Sync" },
+  { id: "remotely-save", name: "Remotely Save" },
+];
+// A flag not refreshed for this long is from a run that died.
+const STALE_MS = 3 * 60 * 1000;
+const MAX_WAIT_MS = 90 * 1000;
 const DEFAULTS = { folder: "", autoDetect: true };
 
 module.exports = class StickiesBridge extends Plugin {
@@ -143,36 +162,171 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
 
   // ------------------------------------------------------------ sync
 
-  syncPlugin() {
+  /** The installed sync plugin: { id, name, plugin }, or null. */
+  syncTarget() {
     const p = this.app.plugins && this.app.plugins.plugins;
-    return p ? p[SYNC_PLUGIN] : null;
+    if (!p) return null;
+    for (const t of SYNC_PLUGINS) if (p[t.id]) return Object.assign({ plugin: p[t.id] }, t);
+    return null;
   }
 
-  /** Records the result of every Remotely Save run, however it was started. */
+  syncPlugin() {
+    const t = this.syncTarget();
+    return t ? t.plugin : null;
+  }
+
+  flagPath(name) {
+    const folder = this.settings.folder;
+    if (!folder) return null;
+    return folder === "/" ? name : `${folder}/${name}`;
+  }
+
+  /** The app's flag when it syncs the folder itself, or null. */
+  async appSync() {
+    const path = this.flagPath(APP_FLAG);
+    if (!path) return null;
+    try {
+      if (!(await this.app.vault.adapter.exists(path))) return null;
+      const f = JSON.parse(await this.app.vault.adapter.read(path));
+      return f && f.enabled ? f : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async appSyncing() {
+    const f = await this.appSync();
+    const now = Date.now();
+    return !!(f && f.syncing && now - (f.updated || 0) < STALE_MS && (f.updated || 0) <= now + 60000);
+  }
+
+  /**
+   * Desktop: asks the app (when it syncs this folder itself) to sync now and
+   * waits for it to finish, so edits made elsewhere are merged by the app
+   * before Remotely Sync, which keeps only the newest copy, looks at them.
+   * The phone app can't be woken like this, so on mobile this does nothing.
+   */
+  async appFirst() {
+    if (Platform.isMobile) return;
+    if (!(await this.appSync())) return;
+    const path = this.flagPath(APP_REQUEST);
+    const asked = Date.now();
+    try {
+      await this.app.vault.adapter.write(path, JSON.stringify({ requested: asked }));
+    } catch (_) {
+      return;
+    }
+    const sleep = (ms) => new Promise((r) => window.setTimeout(r, ms));
+    let started = false;
+    for (;;) {
+      const f = await this.appSync();
+      if (!f) return;
+      if ((f.updated || 0) >= asked) {
+        if (!f.syncing) return; // done
+        started = true;
+      }
+      // Not running (or sync is off there): don't hold Obsidian up.
+      if (Date.now() - asked > (started ? MAX_WAIT_MS : APP_START_MS)) return;
+      await sleep(250);
+    }
+  }
+
+  /**
+   * Waits while the app syncs this folder, then raises our flag. If both
+   * raised theirs at once, the app gives way; we look again to be sure.
+   */
+  async takeTurn() {
+    const start = Date.now();
+    const sleep = (ms) => new Promise((r) => window.setTimeout(r, ms));
+    for (;;) {
+      while (await this.appSyncing()) {
+        if (Date.now() - start > MAX_WAIT_MS) return; // go anyway: a stuck app mustn't block Obsidian for good
+        await sleep(1000);
+      }
+      await this.record({ syncing: true });
+      if (!(await this.appSyncing())) return;
+      await this.record({ syncing: false });
+      if (Date.now() - start > MAX_WAIT_MS) return;
+      await sleep(1000);
+    }
+  }
+
+  /**
+   * Wraps the sync plugin's syncRun, however a sync starts (its button, its
+   * schedule, on save, or the apps): wait for the app's turn, record the
+   * result. Remotely Sync says "finish" through updateSyncStatus; Remotely
+   * Save calls updateLastSyncMsg.
+   */
   watchSync() {
-    const rs = this.syncPlugin();
-    if (!rs || typeof rs.updateLastSyncMsg !== "function") {
-      // Remotely Save may load after this plugin; try again shortly.
-      if (!this.syncRetry) this.syncRetry = window.setTimeout(() => this.watchSync(), 5000);
+    const t = this.syncTarget();
+    const rs = t && t.plugin;
+    if (!rs || typeof rs.syncRun !== "function") {
+      // The sync plugin may load after this plugin; try again shortly.
+      if (!this.syncRetry) {
+        this.syncRetry = window.setTimeout(() => {
+          this.syncRetry = null;
+          this.watchSync();
+        }, 5000);
+      }
       return;
     }
     if (this.unwatch) return;
-    const original = rs.updateLastSyncMsg;
     const self = this;
-    // updateLastSyncMsg(trigger, status, lastSuccessMillis, lastFailedMillis)
-    rs.updateLastSyncMsg = function (trigger, state, ok, failed) {
-      try {
-        if (state === "syncing" && !self.status.syncing) self.record({ syncing: true });
-        else if (state === "not_syncing" && (ok || failed)) {
-          self.record(ok ? { syncing: false, lastOk: ok } : { syncing: false, lastError: failed });
+    const undo = [];
+    const wrap = (name, make) => {
+      const original = rs[name];
+      if (typeof original !== "function") return;
+      rs[name] = make(original);
+      undo.push(() => {
+        rs[name] = original;
+      });
+    };
+
+    wrap("syncRun", (original) =>
+      async function () {
+        const args = arguments;
+        const busy = rs.syncStatus && rs.syncStatus !== "idle";
+        // Already running, or a dry run: nothing to wait for or record.
+        if (busy || args[0] === "dry") return original.apply(this, args);
+        // Another sync is already waiting for the app; it will run soon.
+        if (self.waiting) return;
+        self.waiting = true;
+        try {
+          await self.appFirst();
+          await self.takeTurn();
+        } finally {
+          self.waiting = false;
+        }
+        self.result = null;
+        await self.record({ syncing: true });
+        let threw = false;
+        try {
+          return await original.apply(this, args);
+        } catch (e) {
+          threw = true;
+          throw e;
+        } finally {
+          const ok = !threw && (t.id === "remotely-secure" ? self.result === "ok" : self.result !== "error");
+          await self.record(ok ? { syncing: false, lastOk: Date.now() } : { syncing: false, lastError: Date.now() });
           self.afterSync();
         }
-      } catch (_) {}
-      return original.apply(this, arguments);
-    };
-    this.unwatch = () => {
-      if (rs.updateLastSyncMsg !== original) rs.updateLastSyncMsg = original;
-    };
+      }
+    );
+    // Remotely Sync: updateSyncStatus("finish") only after a good run.
+    wrap("updateSyncStatus", (original) =>
+      function (status) {
+        if (status === "finish") self.result = "ok";
+        return original.apply(this, arguments);
+      }
+    );
+    // Remotely Save: updateLastSyncMsg(trigger, status, lastSuccessMillis, lastFailedMillis)
+    wrap("updateLastSyncMsg", (original) =>
+      function (trigger, state, ok, failed) {
+        if (state === "not_syncing" && (ok || failed)) self.result = (ok || 0) >= (failed || 0) ? "ok" : "error";
+        return original.apply(this, arguments);
+      }
+    );
+    this.unwatch = () => undo.forEach((f) => f());
     this.register(this.unwatch);
   }
 
@@ -208,20 +362,20 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
 
   async syncNow(opts = {}) {
     this.backAfterSync = !!opts.back;
-    if (!this.syncPlugin()) {
-      new Notice("Install and set up the Remotely Save plugin to sync from Vault Stickies.");
+    const t = this.syncTarget();
+    if (!t) {
+      new Notice("Install and set up the Remotely Sync plugin to sync from Vault Stickies.");
       return;
     }
     this.watchSync();
-    const ok = this.app.commands.executeCommandById(`${SYNC_PLUGIN}:start-sync`);
-    if (!ok) new Notice("Couldn't start Remotely Save.");
+    const ok = this.app.commands.executeCommandById(`${t.id}:start-sync`);
+    if (!ok) new Notice(`Couldn't start ${t.name}.`);
   }
 
   async record(change) {
     Object.assign(this.status, change);
-    const folder = this.settings.folder;
-    if (!folder) return;
-    const path = folder === "/" ? STATUS : `${folder}/${STATUS}`;
+    const path = this.flagPath(STATUS);
+    if (!path) return;
     const data = {
       vault: this.app.vault.getName(),
       device: Platform.isMobile ? "phone" : "desktop",
@@ -282,14 +436,28 @@ class BridgeSettings extends PluginSettingTab {
           })
       );
 
-    const rs = p.syncPlugin();
+    const t = p.syncTarget();
     new Setting(containerEl)
       .setName("Sync from the apps")
       .setDesc(
-        rs
-          ? "The Sync button in Vault Stickies runs Remotely Save here, and the apps show when the last sync finished."
-          : "Install the Remotely Save plugin to use the Sync button in Vault Stickies."
+        t
+          ? `The Sync button in Vault Stickies runs ${t.name} here, and the apps show when the last sync finished.`
+          : "Install the Remotely Sync plugin to use the Sync button in Vault Stickies."
       )
-      .addButton((b) => b.setButtonText("Sync now").setDisabled(!rs).onClick(() => p.syncNow()));
+      .addButton((b) => b.setButtonText("Sync now").setDisabled(!t).onClick(() => p.syncNow()));
+
+    const turns = new Setting(containerEl).setName("Vault Stickies syncs by itself");
+    turns.setDesc("Checking…");
+    p.appSync().then((f) => {
+      if (!f) {
+        turns.setDesc("No: on this device the app syncs through Obsidian.");
+        return;
+      }
+      const when = f.last_ok ? `last synced ${new Date(f.last_ok).toLocaleString()}` : "not synced yet";
+      const via = { s3: "S3", webdav: "WebDAV", peer: "your computer" }[f.backend] || f.backend || "a server";
+      turns.setDesc(
+        `Yes, with ${via} (${f.syncing ? "syncing now" : when}). Obsidian and the app take turns, so they never sync at the same time.`
+      );
+    });
   }
 }

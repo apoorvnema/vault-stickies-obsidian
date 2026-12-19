@@ -1,7 +1,7 @@
 {
   "id": "vault-stickies-bridge",
   "name": "Vault Stickies Bridge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minAppVersion": "1.4.0",
   "description": "Opens the Vault Stickies app, marks the folder it manages, and lets the app start a sync and show when it last synced.",
   "author": "apoorvnema",

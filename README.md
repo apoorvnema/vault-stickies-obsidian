@@ -15,8 +15,8 @@ the folder it manages. If the file hasn't synced to a phone, the plugin uses the
 One plugin works on both desktop and mobile Obsidian.
 
 Get the apps:
-- Windows: [vault-stickies](https://github.com/apoorvnema/vault-stickies/releases/latest)
-- Android: [vault-stickies-android](https://github.com/apoorvnema/vault-stickies-android/releases/latest)
+- Windows: [vault-stickies-desktop](https://github.com/apoorvnema/vault-stickies-desktop/releases/latest)
+- Android: [vault-stickies-mobile](https://github.com/apoorvnema/vault-stickies-mobile/releases/latest)
 
 ## Install
 

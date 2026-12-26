@@ -94,6 +94,19 @@ test("Remotely Save is still supported", async () => {
   assert.ok(b.status.lastOk > 0);
 });
 
+test("says when the sync plugin can't be hooked into", () => {
+  const { b, rs } = setup();
+  assert.strictEqual(b.turnsProblem(), null);
+  b.unwatch();
+  b.unwatch = null;
+  delete rs.syncRun;
+  b.watchSync();
+  clearTimeout(b.syncRetry);
+  assert.match(b.turnsProblem(), /Remotely Sync can't be hooked into/);
+  b.app.plugins.plugins = {};
+  assert.strictEqual(b.turnsProblem(), null, "no sync plugin, nothing to take turns with");
+});
+
 test("desktop: the app syncs first, then Obsidian", async () => {
   platform.isMobile = false;
   try {

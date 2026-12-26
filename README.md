@@ -71,7 +71,8 @@ make needless conflict copies:
   90 seconds, so a crash can't block sync.
 
 The plugin's settings show whether the app syncs by itself on this device, and
-when it last synced.
+when it last synced. They also say so when the installed sync plugin can't be
+hooked into, because then the two can't take turns.
 
 **Without bringing Obsidian to the front:**
 - **Windows:** when Obsidian is already running, the app doesn't open a link. It writes

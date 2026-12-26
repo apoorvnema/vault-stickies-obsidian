@@ -330,6 +330,13 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
     this.register(this.unwatch);
   }
 
+  /** Why Obsidian's sync can't take turns with the app, or null when it does. */
+  turnsProblem() {
+    const t = this.syncTarget();
+    if (!t || this.unwatch) return null;
+    return `The installed ${t.name} can't be hooked into, so Obsidian and the app may sync at the same time and make conflict copies. Update ${t.name}, or turn off one of the two syncs on this device.`;
+  }
+
   /** A sync asked for through the request file (desktop app, Obsidian already open). */
   async checkRequest() {
     const folder = this.settings.folder;
@@ -454,9 +461,11 @@ class BridgeSettings extends PluginSettingTab {
         return;
       }
       const when = f.last_ok ? `last synced ${new Date(f.last_ok).toLocaleString()}` : "not synced yet";
+      p.watchSync();
+      const problem = p.turnsProblem();
       const via = { s3: "S3", webdav: "WebDAV", peer: "your computer" }[f.backend] || f.backend || "a server";
       turns.setDesc(
-        `Yes, with ${via} (${f.syncing ? "syncing now" : when}). Obsidian and the app take turns, so they never sync at the same time.`
+        `Yes, with ${via} (${f.syncing ? "syncing now" : when}). ${problem || "Obsidian and the app take turns, so they don't sync at the same time."}`
       );
     });
   }

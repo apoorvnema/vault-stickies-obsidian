@@ -1,6 +1,6 @@
 {
   "name": "vault-stickies-bridge",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Opens Vault Stickies, marks the folder it manages and syncs from the app.",
   "license": "MIT",

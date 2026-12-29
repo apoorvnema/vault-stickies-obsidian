@@ -35,6 +35,8 @@ const SYNC_PLUGINS = [
 // A flag not refreshed for this long is from a run that died.
 const STALE_MS = 3 * 60 * 1000;
 const MAX_WAIT_MS = 90 * 1000;
+// How deep in project folders the apps look for notes, with the note itself.
+const MAX_DEPTH = 8;
 const DEFAULTS = { folder: "", autoDetect: true };
 
 module.exports = class StickiesBridge extends Plugin {
@@ -156,8 +158,23 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
     return f === "/" ? folder.isRoot() : folder.path === f;
   }
 
+  /**
+   * A note's path in the Stickies folder ("Plan.md", or "Work/Plan.md" in a
+   * project), or null for a note the apps don't show.
+   */
+  notePath(file) {
+    if (!(file instanceof TFile) || file.extension !== "md") return null;
+    if (this.isManagedFolder(file.parent)) return file.name;
+    const f = this.settings.folder;
+    // When the whole vault is the Stickies folder, its folders aren't projects.
+    if (!f || f === "/" || !file.path.startsWith(`${f}/`)) return null;
+    const path = file.path.slice(f.length + 1);
+    const parts = path.split("/");
+    return parts.length <= MAX_DEPTH && !parts.some((n) => n.startsWith(".")) ? path : null;
+  }
+
   isManaged(file) {
-    return file instanceof TFile && file.extension === "md" && this.isManagedFolder(file.parent);
+    return this.notePath(file) !== null;
   }
 
   // ------------------------------------------------------------ sync
@@ -398,9 +415,9 @@ ${sel} { --nav-item-color: var(--text-normal); }`;
 
   // ------------------------------------------------------------ launching
 
-  // Both apps handle vaultstickies://board, /new, /show and /open?note=<file name>.
+  // Both apps handle vaultstickies://board, /new, /show and /open?note=<path in the Stickies folder>.
   launch(kind, file) {
-    const q = kind === "open" && file ? `?note=${encodeURIComponent(file.name)}` : "";
+    const q = kind === "open" && file ? `?note=${encodeURIComponent(this.notePath(file) || file.name)}` : "";
     window.open(`vaultstickies://${kind}${q}`);
   }
 };

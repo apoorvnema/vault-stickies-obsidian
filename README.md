@@ -6,11 +6,16 @@ Connects Obsidian with the Vault Stickies app.
 |---|---|---|
 | "Stickies" badge on the managed folder | ✓ | ✓ |
 | Ribbon button / commands: board, new sticky, show stickies | opens `vaultstickies://` links (Windows app) | opens `vaultstickies://` links (Android app) |
-| "Open as sticky" on notes in that folder (right-click, tab menu, command) | ✓ | ✓ (Android app) |
+| "Open as sticky" on notes in that folder and its project folders (right-click, tab menu, command) | ✓ | ✓ (Android app) |
 | Sync button and "last synced" in the apps (needs Remotely Sync or Remotely Save) | ✓ | ✓ |
 
 The plugin finds the folder through the `.stickies.json` file the app writes into
 the folder it manages. If the file hasn't synced to a phone, the plugin uses the last folder it found. You can also turn detection off and type the folder name in the plugin's settings.
+
+Folders in the Stickies folder are the apps' projects, and a folder called `Journal`
+holds a daily journal with a note per day (`Journal/2026-12-29.md`). To write in the
+same journal from Obsidian, set **Settings → Daily notes → New file location** to that
+folder and keep the date format `YYYY-MM-DD`.
 
 One plugin works on both desktop and mobile Obsidian.
 
